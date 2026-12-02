@@ -1,6 +1,17 @@
+import { extension_settings } from "../../../extensions.js";
+import { saveSettingsDebounced } from "../../../../script.js";
+import { ConnectionManagerRequestService } from "../../shared.js";
+
 const EXTENSION_ID = 'rp-situation-generator';
 const BUTTON_ID = 'rpsg-generate-button';
 const PANEL_ID = 'rpsg-panel';
+const BACKDROP_ID = 'rpsg-backdrop';
+
+const DEFAULT_SETTINGS = {
+    connectionProfileId: ''
+};
+
+let settings = null;
 
 const GENERATOR_PROMPT = `
 You are a roleplay situation-suggestion assistant. Read the CURRENT conversation context, including the latest scene, established lore, characters present, relationships, location, time, and unresolved events.
@@ -27,6 +38,24 @@ Rules:
 }
 Write the titles and suggestions in Thai unless the roleplay context clearly requires another language.
 `;
+
+function initializeSettings() {
+    if (!extension_settings[EXTENSION_ID]) {
+        extension_settings[EXTENSION_ID] = { ...DEFAULT_SETTINGS };
+    }
+
+    settings = extension_settings[EXTENSION_ID];
+
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+        if (settings[key] === undefined) {
+            settings[key] = value;
+        }
+    }
+}
+
+function saveSettings() {
+    saveSettingsDebounced();
+}
 
 function notify(message, type = 'info') {
     if (window.toastr?.[type]) {
@@ -55,6 +84,7 @@ function ensureButton() {
     button.addEventListener('click', generateSituations);
 
     const sendButton = sendForm.querySelector('#send_but');
+
     if (sendButton?.parentElement) {
         sendButton.parentElement.insertBefore(button, sendButton);
     } else {
@@ -64,74 +94,240 @@ function ensureButton() {
     return true;
 }
 
-function openPanel(panel) {
-    if (panel instanceof HTMLDialogElement) {
-        if (!panel.open) panel.showModal();
-    } else {
-        panel.classList.add('is-open');
-    }
+function closePanel() {
+    const panel = document.getElementById(PANEL_ID);
+    const backdrop = document.getElementById(BACKDROP_ID);
+
+    panel?.classList.remove('is-open');
+    backdrop?.classList.remove('is-open');
+
+    panel?.style.setProperty('display', 'none', 'important');
+    backdrop?.style.setProperty('display', 'none', 'important');
+
+    document.body.classList.remove('rpsg-modal-open');
 }
 
-function closePanel(panel) {
-    if (panel instanceof HTMLDialogElement) {
-        if (panel.open) panel.close();
-    } else {
-        panel.classList.remove('is-open');
+function openPanel(panel = createPanel()) {
+    let backdrop = document.getElementById(BACKDROP_ID);
+
+    if (!backdrop) {
+        backdrop = document.createElement('div');
+        backdrop.id = BACKDROP_ID;
+        backdrop.className = 'rpsg-backdrop';
+        backdrop.addEventListener('click', closePanel);
+        document.body.appendChild(backdrop);
     }
+
+    if (panel.parentElement !== document.body) {
+        document.body.appendChild(panel);
+    }
+
+    backdrop.classList.add('is-open');
+    panel.classList.add('is-open');
+
+    backdrop.style.setProperty('display', 'block', 'important');
+    panel.style.setProperty('display', 'flex', 'important');
+
+    document.body.classList.add('rpsg-modal-open');
 }
 
 function createPanel() {
-    let panel = document.getElementById(PANEL_ID);
-    if (panel) return panel;
+    let backdrop = document.getElementById(BACKDROP_ID);
 
-    // Native dialog uses the browser's top layer.
-    panel = document.createElement('dialog');
+    if (!backdrop) {
+        backdrop = document.createElement('div');
+        backdrop.id = BACKDROP_ID;
+        backdrop.className = 'rpsg-backdrop';
+        backdrop.addEventListener('click', closePanel);
+        document.body.appendChild(backdrop);
+    }
+
+    let panel = document.getElementById(PANEL_ID);
+
+    if (panel) {
+        if (panel.parentElement !== document.body) {
+            document.body.appendChild(panel);
+        }
+
+        return panel;
+    }
+
+    panel = document.createElement('div');
     panel.id = PANEL_ID;
     panel.className = 'rpsg-panel';
-    panel.setAttribute('aria-label', 'RP Situation Generator');
 
     panel.innerHTML = `
-      <div class="rpsg-panel-head">
-        <div>
-          <div class="rpsg-eyebrow">ROLEPLAY TOOL</div>
-          <div class="rpsg-heading">Situation Generator</div>
+        <div class="rpsg-panel-head">
+            <div>
+                <div class="rpsg-eyebrow">ROLEPLAY TOOL</div>
+                <div class="rpsg-heading">Situation Generator</div>
+            </div>
+            <button type="button" class="rpsg-close" aria-label="Close" title="ปิดหน้าต่าง">×</button>
         </div>
-        <button type="button" class="rpsg-close" aria-label="Close">×</button>
-      </div>
 
-      <div class="rpsg-status">กดปุ่มเพื่อสร้างสถานการณ์จากฉากปัจจุบัน</div>
+        <div class="rpsg-profile-area">
+            <label class="rpsg-profile-label" for="rpsg-profile-select">
+                API Connection Profile
+            </label>
+            <select id="rpsg-profile-select" class="rpsg-profile-select">
+                <option value="">กำลังโหลดโปรไฟล์...</option>
+            </select>
+            <div class="rpsg-profile-hint">
+                เลือก API สำหรับสุ่มสถานการณ์โดยไม่เปลี่ยน API หลักของแชต
+            </div>
+        </div>
 
-      <div class="rpsg-results"></div>
+        <div class="rpsg-status">กดปุ่มเพื่อสร้างสถานการณ์จากฉากปัจจุบัน</div>
 
-      <div class="rpsg-panel-foot">
-        <span>สร้างจากบริบทแชตล่าสุด · ไม่ส่งข้อความเข้าแชต</span>
-        <button type="button" class="rpsg-again">สุ่มใหม่</button>
-      </div>
+        <div class="rpsg-results"></div>
+
+        <div class="rpsg-panel-foot">
+            <span>สร้างจากบริบทแชตล่าสุด · ไม่ส่งข้อความเข้าแชต</span>
+            <button type="button" class="rpsg-again">สุ่มใหม่</button>
+        </div>
     `;
 
     document.body.appendChild(panel);
 
-    panel.querySelector('.rpsg-close').addEventListener('click', () => {
-        closePanel(panel);
-    });
-
+    panel.querySelector('.rpsg-close').addEventListener('click', closePanel);
     panel.querySelector('.rpsg-again').addEventListener('click', generateSituations);
 
-    // Clicking the backdrop closes the dialog.
-    panel.addEventListener('click', (event) => {
-        if (event.target === panel) {
-            closePanel(panel);
-        }
+    const profileSelect = panel.querySelector('#rpsg-profile-select');
+
+    profileSelect.addEventListener('change', () => {
+        settings.connectionProfileId = profileSelect.value;
+        saveSettings();
+
+        const selected = profileSelect.options[profileSelect.selectedIndex];
+
+        notify(
+            profileSelect.value
+                ? `เลือกโปรไฟล์ ${selected?.textContent || ''} แล้ว`
+                : 'เปลี่ยนกลับไปใช้ API หลักของแชตแล้ว',
+            'success'
+        );
     });
+
+    refreshProfiles();
 
     return panel;
 }
+
+/* =========================
+   CONNECTION PROFILE
+========================= */
+
+function refreshProfiles() {
+    const select = document.querySelector('#rpsg-profile-select');
+    if (!select) return;
+
+    const previousValue = settings.connectionProfileId || '';
+
+    select.replaceChildren();
+
+    const mainOption = document.createElement('option');
+    mainOption.value = '';
+    mainOption.textContent = 'ใช้ API หลักของแชต';
+    select.appendChild(mainOption);
+
+    try {
+        const profiles = ConnectionManagerRequestService.getSupportedProfiles();
+
+        if (!Array.isArray(profiles) || profiles.length === 0) {
+            const option = document.createElement('option');
+            option.disabled = true;
+            option.textContent = 'ไม่พบ Connection Profile';
+            select.appendChild(option);
+            select.value = '';
+            return;
+        }
+
+        profiles.forEach(profile => {
+            if (!profile?.id) return;
+
+            const option = document.createElement('option');
+            option.value = profile.id;
+            option.textContent = profile.name || profile.id;
+
+            select.appendChild(option);
+        });
+
+        const exists = [...select.options].some(
+            option => option.value === previousValue
+        );
+
+        if (exists) {
+            select.value = previousValue;
+        } else {
+            select.value = '';
+            settings.connectionProfileId = '';
+            saveSettings();
+        }
+
+    } catch (error) {
+        console.error('[RP Situation Generator] Profile loading error:', error);
+
+        const option = document.createElement('option');
+        option.disabled = true;
+        option.textContent = 'Connection Manager ไม่พร้อมใช้งาน';
+        select.appendChild(option);
+
+        select.value = '';
+    }
+}
+
+async function generateWithSelectedAPI(prompt) {
+    const profileId = settings.connectionProfileId;
+
+    // Use the main SillyTavern API if no profile is selected.
+    if (!profileId) {
+        const context = getContext();
+
+        if (typeof context?.generateQuietPrompt !== 'function') {
+            throw new Error('ไม่พบ generateQuietPrompt ใน SillyTavern');
+        }
+
+        return await context.generateQuietPrompt({
+            quietPrompt: prompt
+        });
+    }
+
+    // Use the selected Connection Profile independently.
+    const profile = ConnectionManagerRequestService.getProfile(profileId);
+
+    if (!profile) {
+        throw new Error('ไม่พบ Connection Profile ที่เลือก กรุณาเลือกโปรไฟล์ใหม่');
+    }
+
+    if (!ConnectionManagerRequestService.isProfileSupported(profile)) {
+        throw new Error('โปรไฟล์นี้ไม่รองรับการส่งคำขอ กรุณาเลือกโปรไฟล์อื่น');
+    }
+
+    return await ConnectionManagerRequestService.sendRequest(
+        profileId,
+        [{ role: 'user', content: prompt }],
+        2048,
+        {
+            stream: false,
+            extractData: true,
+            includePreset: true,
+            includeInstruct: true
+        }
+    );
+}
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+        closePanel();
+    }
+});
 
 function setLoading(isLoading) {
     const button = document.getElementById(BUTTON_ID);
     const panel = createPanel();
     const status = panel.querySelector('.rpsg-status');
     const again = panel.querySelector('.rpsg-again');
+    const profileSelect = panel.querySelector('#rpsg-profile-select');
 
     if (button) {
         button.disabled = isLoading;
@@ -139,6 +335,7 @@ function setLoading(isLoading) {
     }
 
     again.disabled = isLoading;
+    profileSelect.disabled = isLoading;
 
     status.textContent = isLoading
         ? 'กำลังอ่านบริบทและสร้างสถานการณ์ 3 แบบ…'
@@ -157,11 +354,11 @@ function extractResponseText(raw) {
         }
 
         if (Array.isArray(raw)) {
-            return raw
-                .map(part => typeof part === 'string' ? part : (part?.text || part?.content || ''))
-                .filter(Boolean)
-                .join('\n')
-                .trim();
+            return raw.map(part =>
+                typeof part === 'string'
+                    ? part
+                    : (part?.text || part?.content || '')
+            ).filter(Boolean).join('\n').trim();
         }
     }
 
@@ -183,6 +380,7 @@ function findJsonObject(source) {
             if (escaped) escaped = false;
             else if (ch === '\\') escaped = true;
             else if (ch === '"') inString = false;
+
             continue;
         }
 
@@ -247,9 +445,7 @@ function parseResult(raw) {
         }
     }
 
-    const numbered = response.match(
-        /(?:^|\n)\s*(?:[1-3][.)、]|ตัวเลือก\s*[1-3][:)：.-])\s*[\s\S]*?(?=(?:\n\s*(?:[1-3][.)、]|ตัวเลือก\s*[1-3][:)：.-]))|$)/g
-    );
+    const numbered = response.match(/(?:^|\n)\s*(?:[1-3][.)、]|ตัวเลือก\s*[1-3][:)：.-])\s*([\s\S]*?)(?=(?:\n\s*(?:[1-3][.)、]|ตัวเลือก\s*[1-3][:)：.-]))|$)/g);
 
     if (numbered?.length === 3) {
         const items = numbered.map((part, index) => ({
@@ -357,11 +553,6 @@ async function generateSituations() {
         return;
     }
 
-    if (typeof context.generateQuietPrompt !== 'function') {
-        notify('SillyTavern รุ่นนี้ไม่พบ generateQuietPrompt กรุณาอัปเดต SillyTavern', 'error');
-        return;
-    }
-
     const panel = createPanel();
 
     openPanel(panel);
@@ -370,16 +561,20 @@ async function generateSituations() {
     setLoading(true);
 
     try {
-        const raw = await context.generateQuietPrompt({
-            quietPrompt: GENERATOR_PROMPT
-        });
+        const raw = await generateWithSelectedAPI(GENERATOR_PROMPT);
 
-        console.debug('[RP Situation Generator] Quiet generation returned:', typeof raw, raw);
+        console.debug(
+            '[RP Situation Generator] Generation returned:',
+            typeof raw,
+            raw
+        );
 
         const situations = parseResult(raw);
 
         if (situations.length !== 3) {
-            throw new Error(`AI สร้างมา ${situations.length} รายการ ต้องการ 3 รายการพอดี ลองกดสุ่มใหม่`);
+            throw new Error(
+                `AI สร้างมา ${situations.length} รายการ ต้องการ 3 รายการพอดี ลองกดสุ่มใหม่`
+            );
         }
 
         renderSituations(situations);
@@ -387,10 +582,10 @@ async function generateSituations() {
     } catch (error) {
         console.error('[RP Situation Generator]', error);
 
-        panel.querySelector('.rpsg-status').textContent =
-            error?.message || 'เกิดข้อผิดพลาดระหว่างสร้างสถานการณ์';
+        const detail = error?.cause?.message || error?.message || 'เกิดข้อผิดพลาดระหว่างสร้างสถานการณ์';
 
-        notify(error?.message || 'สร้างสถานการณ์ไม่สำเร็จ', 'error');
+        panel.querySelector('.rpsg-status').textContent = detail;
+        notify(detail, 'error');
 
     } finally {
         setLoading(false);
@@ -398,10 +593,14 @@ async function generateSituations() {
 }
 
 function initialize() {
+    initializeSettings();
+
     if (ensureButton()) return;
 
     const observer = new MutationObserver(() => {
-        if (ensureButton()) observer.disconnect();
+        if (ensureButton()) {
+            observer.disconnect();
+        }
     });
 
     observer.observe(document.body, {
