@@ -313,3 +313,31 @@
         padding-top: 8px;
     }
 }
+.rpsg-profile-area {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 12px;
+}
+
+.rpsg-profile-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--SmartThemeBodyColor);
+}
+
+.rpsg-profile-select {
+    width: 100%;
+    min-height: 38px;
+    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    background: var(--SmartThemeBlurTintColor);
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+}
+
+.rpsg-profile-hint {
+    font-size: 11px;
+    opacity: 0.65;
+}
