@@ -1,176 +1,9 @@
+
 const EXTENSION_ID = 'rp-situation-generator';
 const BUTTON_ID = 'rpsg-generate-button';
 const PANEL_ID = 'rpsg-panel';
-
-const DEFAULT_SETTINGS = {
-    connectionProfileId: '',
-};
-
-let extensionSettings = null;
-
-function loadSettings() {
-    const context = getContext();
-    const allSettings = context?.extensionSettings || window.extension_settings;
-
-    if (!allSettings) {
-        console.warn('[RP Situation Generator] Extension settings unavailable.');
-        return;
-    }
-
-    if (!allSettings[EXTENSION_ID]) {
-        allSettings[EXTENSION_ID] = { ...DEFAULT_SETTINGS };
-    }
-
-    extensionSettings = allSettings[EXTENSION_ID];
-
-    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-        if (extensionSettings[key] === undefined) {
-            extensionSettings[key] = value;
-        }
-    }
-}
-
-function saveSettings() {
-    const context = getContext();
-    if (typeof context?.saveSettingsDebounced === 'function') {
-        context.saveSettingsDebounced();
-    } else if (typeof window.saveSettingsDebounced === 'function') {
-        window.saveSettingsDebounced();
-    }
-}
-
-function createSettingsUI() {
-    const container = document.querySelector('#extensions_settings2')
-        || document.querySelector('#extensions_settings');
-
-    if (!container || document.getElementById('rpsg-extension-settings')) return;
-
-    const wrapper = document.createElement('div');
-    wrapper.id = 'rpsg-extension-settings';
-    wrapper.className = 'rpsg-extension-settings';
-
-    wrapper.innerHTML = `
-        <div class="inline-drawer">
-            <div class="inline-drawer-toggle inline-drawer-header">
-                <b>RP Situation Generator</b>
-                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-            </div>
-            <div class="inline-drawer-content">
-                <div class="rpsg-setting-row">
-                    <label for="rpsg-connection-profile">API Connection Profile</label>
-                    <select id="rpsg-connection-profile" class="text_pole">
-                        <option value="">กำลังโหลดโปรไฟล์...</option>
-                    </select>
-                    <small>เลือกโปรไฟล์สำหรับสุ่มสถานการณ์ โดยไม่เปลี่ยน API หลักของแชต</small>
-                </div>
-            </div>
-        </div>
-    `;
-
-    container.appendChild(wrapper);
-
-    if (!document.getElementById('rpsg-settings-style')) {
-        const style = document.createElement('style');
-        style.id = 'rpsg-settings-style';
-        style.textContent = `
-            #rpsg-extension-settings .rpsg-setting-row {
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-                margin: 8px 0 12px;
-            }
-            #rpsg-extension-settings .rpsg-setting-row label {
-                font-weight: 600;
-            }
-            #rpsg-extension-settings .rpsg-setting-row small {
-                opacity: .7;
-                font-size: 11px;
-            }
-        `;
-        document.head.appendChild(style);
-    }
-
-    if (window.jQuery) {
-        const $ = window.jQuery;
-
-        $(wrapper).find('.inline-drawer-toggle').on('click', function () {
-            $(this).next('.inline-drawer-content').slideToggle(200);
-            $(this).find('.inline-drawer-icon').toggleClass('down up');
-        });
-    }
-
-    const service = getContext()?.ConnectionManagerRequestService;
-    const select = wrapper.querySelector('#rpsg-connection-profile');
-
-    if (!service || typeof service.handleDropdown !== 'function') {
-        select.innerHTML = '<option value="">Connection Manager ไม่พร้อมใช้งาน</option>';
-        select.disabled = true;
-        return;
-    }
-
-    try {
-        service.handleDropdown(
-            '#rpsg-connection-profile',
-            extensionSettings?.connectionProfileId || '',
-            (profile) => {
-                extensionSettings.connectionProfileId = profile?.id || '';
-                saveSettings();
-            }
-        );
-
-        const defaultOption = select.querySelector('option[value=""]');
-
-        if (defaultOption) {
-            defaultOption.textContent = 'ใช้ API หลักของแชต';
-        }
-
-    } catch (error) {
-        console.error('[RP Situation Generator] Could not load Connection Profiles:', error);
-        select.innerHTML = '<option value="">ไม่สามารถโหลด Connection Profile ได้</option>';
-        select.disabled = true;
-    }
-}
-
-function getSelectedConnectionService() {
-    const context = getContext();
-    const service = context?.ConnectionManagerRequestService;
-
-    if (!service) {
-        throw new Error('ไม่พบ Connection Manager Request Service ใน SillyTavern');
-    }
-
-    return service;
-}
-
-async function generateUsingSelectedProfile(prompt) {
-    const context = getContext();
-    const profileId = extensionSettings?.connectionProfileId || '';
-
-    // No selected profile: retain the original main-API generation method.
-    if (!profileId) {
-        if (typeof context?.generateQuietPrompt !== 'function') {
-            throw new Error('SillyTavern ไม่พบ generateQuietPrompt');
-        }
-
-        return await context.generateQuietPrompt({
-            quietPrompt: prompt,
-        });
-    }
-
-    const service = getSelectedConnectionService();
-
-    return await service.sendRequest(
-        profileId,
-        prompt,
-        1024,
-        {
-            stream: false,
-            extractData: true,
-            includePreset: true,
-            includeInstruct: true,
-        }
-    );
-}
+const SETTINGS_ID = 'rpsg-settings';
+const PROFILE_SELECT_ID = 'rpsg-connection-profile';
 
 const GENERATOR_PROMPT = `
 You are a roleplay situation-suggestion assistant. Read the CURRENT conversation context, including the latest scene, established lore, characters present, relationships, location, time, and unresolved events.
@@ -190,9 +23,9 @@ Rules:
 - Output ONLY valid JSON in this exact structure:
 {
   "situations": [
-    {"title": "Short Thai title", "text": "Short Thai situation suggestion"},
-    {"title": "Short Thai title", "text": "Short Thai situation suggestion"},
-    {"title": "Short Thai title", "text": "Short Thai situation suggestion"}
+    {"title": "Short Thai title", "text": "Short Thai situation"},
+    {"title": "Short Thai title", "text": "Short Thai situation"},
+    {"title": "Short Thai title", "text": "Short Thai situation"}
   ]
 }
 Write the titles and suggestions in Thai unless the roleplay context clearly requires another language.
@@ -210,6 +43,198 @@ function getContext() {
     return window.SillyTavern?.getContext?.();
 }
 
+/* ------------------------------
+   Connection Profile Settings
+------------------------------ */
+
+function getExtensionSettings(context = getContext()) {
+    if (!context) return null;
+
+    if (!context.extensionSettings) {
+        context.extensionSettings = {};
+    }
+
+    if (!context.extensionSettings[EXTENSION_ID]) {
+        context.extensionSettings[EXTENSION_ID] = {};
+    }
+
+    return context.extensionSettings[EXTENSION_ID];
+}
+
+function getSelectedProfileId() {
+    const settings = getExtensionSettings();
+    return settings?.connectionProfileId || '';
+}
+
+function saveSelectedProfile(profileId) {
+    const context = getContext();
+    const settings = getExtensionSettings(context);
+
+    if (!context || !settings) return;
+
+    settings.connectionProfileId = profileId || '';
+
+    if (typeof context.saveSettingsDebounced === 'function') {
+        context.saveSettingsDebounced();
+    }
+
+    if (profileId) {
+        notify('บันทึก Connection Profile แล้ว', 'success');
+    } else {
+        notify('กลับไปใช้ API หลักของแชตแล้ว', 'info');
+    }
+}
+
+function getConnectionService() {
+    const context = getContext();
+    return context?.ConnectionManagerRequestService || null;
+}
+
+function createSettingsUI() {
+    const context = getContext();
+    if (!context) return false;
+
+    const settingsContainer =
+        document.querySelector('#extensions_settings2') ||
+        document.querySelector('#extensions_settings');
+
+    if (!settingsContainer) return false;
+
+    if (document.getElementById(SETTINGS_ID)) {
+        return true;
+    }
+
+    const section = document.createElement('div');
+    section.id = SETTINGS_ID;
+    section.className = 'rpsg-settings';
+    section.style.cssText = `
+        margin: 12px 0;
+        padding: 12px;
+        border: 1px solid var(--SmartThemeBorderColor, #555);
+        border-radius: 8px;
+    `;
+
+    section.innerHTML = `
+        <div style="font-weight:600; margin-bottom:8px;">
+            RP Situation Generator
+        </div>
+
+        <div style="margin-bottom:8px;">
+            <label for="${PROFILE_SELECT_ID}">
+                Connection Profile API
+            </label>
+        </div>
+
+        <select
+            id="${PROFILE_SELECT_ID}"
+            class="text_pole"
+            style="width:100%;"
+        >
+            <option value="">ใช้ API หลักของแชต</option>
+        </select>
+
+        <small style="
+            display:block;
+            margin-top:8px;
+            opacity:.7;
+            line-height:1.5;
+        ">
+            เลือก Profile ที่ต้องการใช้สร้างสถานการณ์
+            หากไม่เลือก ระบบจะใช้ API หลักของแชตตามปกติ
+        </small>
+    `;
+
+    settingsContainer.appendChild(section);
+
+    initializeProfileDropdown();
+
+    return true;
+}
+
+function initializeProfileDropdown() {
+    const select = document.getElementById(PROFILE_SELECT_ID);
+    if (!select) return;
+
+    const service = getConnectionService();
+    const selectedId = getSelectedProfileId();
+
+    select.innerHTML = '<option value="">ใช้ API หลักของแชต</option>';
+
+    if (!service) {
+        select.disabled = true;
+        select.innerHTML = `
+            <option value="">ไม่พบ Connection Manager</option>
+        `;
+        return;
+    }
+
+    select.disabled = false;
+
+    try {
+        if (typeof service.handleDropdown === 'function') {
+            service.handleDropdown(
+                `#${PROFILE_SELECT_ID}`,
+                selectedId,
+                (profile) => {
+                    saveSelectedProfile(profile?.id || '');
+                }
+            );
+        } else {
+            populateProfilesManually(service, select, selectedId);
+        }
+    } catch (error) {
+        console.error('[RP Situation Generator] Profile dropdown error:', error);
+        populateProfilesManually(service, select, selectedId);
+    }
+}
+
+function populateProfilesManually(service, select, selectedId) {
+    select.innerHTML = '<option value="">ใช้ API หลักของแชต</option>';
+
+    try {
+        const profiles = service.getSupportedProfiles?.() || [];
+
+        profiles.forEach(profile => {
+            if (!profile?.id) return;
+
+            const option = document.createElement('option');
+            option.value = profile.id;
+            option.textContent = profile.name || profile.id;
+            select.appendChild(option);
+        });
+
+        select.value = selectedId || '';
+
+        select.addEventListener('change', () => {
+            saveSelectedProfile(select.value);
+        });
+    } catch (error) {
+        console.error('[RP Situation Generator] Cannot load profiles:', error);
+        select.disabled = true;
+    }
+}
+
+let settingsObserver = null;
+
+function observeSettingsContainer() {
+    if (settingsObserver) return;
+
+    settingsObserver = new MutationObserver(() => {
+        if (!document.getElementById(SETTINGS_ID)) {
+            createSettingsUI();
+        }
+    });
+
+    settingsObserver.observe(document.body, {
+        childList: true,
+        subtree: true
+    });
+}
+
+/* ------------------------------
+   Main Button
+------------------------------ */
+
 function ensureButton() {
     if (document.getElementById(BUTTON_ID)) return true;
 
@@ -225,7 +250,6 @@ function ensureButton() {
     button.addEventListener('click', generateSituations);
 
     const sendButton = sendForm.querySelector('#send_but');
-
     if (sendButton?.parentElement) {
         sendButton.parentElement.insertBefore(button, sendButton);
     } else {
@@ -234,6 +258,10 @@ function ensureButton() {
 
     return true;
 }
+
+/* ------------------------------
+   Result Panel
+------------------------------ */
 
 function openPanel(panel) {
     if (panel instanceof HTMLDialogElement) {
@@ -315,6 +343,10 @@ function setLoading(isLoading) {
         ? 'กำลังอ่านบริบทและสร้างสถานการณ์ 3 แบบ…'
         : 'เลือกสถานการณ์ที่สนใจ แล้วกด Copy เพื่อนำไปวางในแชต';
 }
+
+/* ------------------------------
+   Response Parsing
+------------------------------ */
 
 function extractResponseText(raw) {
     if (typeof raw === 'string') return raw.trim();
@@ -436,6 +468,10 @@ function parseResult(raw) {
     throw new Error('AI สร้างคำตอบแล้ว แต่รูปแบบไม่ตรงที่ระบบอ่านได้ กรุณากดสุ่มใหม่อีกครั้ง');
 }
 
+/* ------------------------------
+   Render Cards
+------------------------------ */
+
 function renderSituations(items) {
     const panel = createPanel();
     const results = panel.querySelector('.rpsg-results');
@@ -515,6 +551,77 @@ function renderSituations(items) {
     results.scrollTop = 0;
 }
 
+/* ------------------------------
+   Profile Prompt
+------------------------------ */
+
+function buildProfilePrompt(chat) {
+    const recentMessages = chat
+        .filter(message => {
+            return message &&
+                typeof message.mes === 'string' &&
+                message.mes.trim() &&
+                !message.is_system;
+        })
+        .slice(-30);
+
+    const conversation = recentMessages.map(message => {
+        const speaker = message.is_user
+            ? 'User'
+            : (message.name || 'Character');
+
+        return `${speaker}: ${message.mes}`;
+    }).join('\n\n');
+
+    return `
+CURRENT ROLEPLAY CONVERSATION:
+${conversation}
+
+TASK:
+${GENERATOR_PROMPT}
+`;
+}
+
+async function generateWithProfile(context, profileId) {
+    const service = getConnectionService();
+
+    if (!service || typeof service.sendRequest !== 'function') {
+        throw new Error('ไม่พบ Connection Manager หรือไม่สามารถเรียกใช้ Profile API ได้');
+    }
+
+    const profiles = service.getSupportedProfiles?.() || [];
+    const selectedProfile = profiles.find(profile => profile.id === profileId);
+
+    if (!selectedProfile) {
+        throw new Error('ไม่พบ Connection Profile ที่เลือกไว้ กรุณาเลือก Profile ใหม่ในหน้าตั้งค่าส่วนขยาย');
+    }
+
+    if (typeof service.isProfileSupported === 'function' &&
+        !service.isProfileSupported(selectedProfile)) {
+        throw new Error('Connection Profile นี้ไม่รองรับการใช้งาน กรุณาเลือก Chat Completion หรือ Text Completion Profile');
+    }
+
+    const prompt = buildProfilePrompt(context.chat);
+
+    const result = await service.sendRequest(
+        profileId,
+        prompt,
+        1200,
+        {
+            stream: false,
+            extractData: true,
+            includePreset: true,
+            includeInstruct: true
+        }
+    );
+
+    return result?.content ?? result;
+}
+
+/* ------------------------------
+   Generate Situations
+------------------------------ */
+
 async function generateSituations() {
     const context = getContext();
 
@@ -528,6 +635,14 @@ async function generateSituations() {
         return;
     }
 
+    const profileId = getSelectedProfileId();
+
+    // Keep the original quiet generation method when no profile is selected.
+    if (!profileId && typeof context.generateQuietPrompt !== 'function') {
+        notify('SillyTavern รุ่นนี้ไม่พบ generateQuietPrompt กรุณาอัปเดต SillyTavern', 'error');
+        return;
+    }
+
     const panel = createPanel();
 
     openPanel(panel);
@@ -536,15 +651,19 @@ async function generateSituations() {
     setLoading(true);
 
     try {
-        const raw = await generateUsingSelectedProfile(GENERATOR_PROMPT);
+        let raw;
+
+        if (profileId) {
+            raw = await generateWithProfile(context, profileId);
+        } else {
+            raw = await context.generateQuietPrompt({
+                quietPrompt: GENERATOR_PROMPT
+            });
+        }
 
         console.debug('[RP Situation Generator] Generation returned:', typeof raw, raw);
 
-        const response = raw && typeof raw === 'object' && typeof raw.content === 'string'
-            ? raw.content
-            : raw;
-
-        const situations = parseResult(response);
+        const situations = parseResult(raw);
 
         if (situations.length !== 3) {
             throw new Error(`AI สร้างมา ${situations.length} รายการ ต้องการ 3 รายการพอดี ลองกดสุ่มใหม่`);
@@ -565,22 +684,26 @@ async function generateSituations() {
     }
 }
 
+/* ------------------------------
+   Initialize
+------------------------------ */
+
 function initialize() {
-    loadSettings();
+    if (!ensureButton()) {
+        const observer = new MutationObserver(() => {
+            if (ensureButton()) observer.disconnect();
+        });
+
+        observer.observe(document.body, {
+            childList: true,
+            subtree: true
+        });
+
+        setTimeout(() => observer.disconnect(), 30000);
+    }
+
     createSettingsUI();
-
-    if (ensureButton()) return;
-
-    const observer = new MutationObserver(() => {
-        if (ensureButton()) observer.disconnect();
-    });
-
-    observer.observe(document.body, {
-        childList: true,
-        subtree: true
-    });
-
-    setTimeout(() => observer.disconnect(), 30000);
+    observeSettingsContainer();
 }
 
 if (document.readyState === 'loading') {
